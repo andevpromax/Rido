@@ -1,0 +1,500 @@
+// Database schema for ride-hailing platform
+// PostgreSQL + Prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum UserRole {
+  RIDER
+  DRIVER
+  ADMIN
+}
+
+enum RideStatus {
+  REQUESTED       // Rider requested, searching for driver
+  ACCEPTED        // Driver accepted the ride
+  DRIVER_ARRIVING // Driver en route to pickup
+  ARRIVED         // Driver at pickup location
+  IN_PROGRESS     // Trip started, en route to destination
+  COMPLETED       // Trip finished successfully
+  CANCELLED       // Ride cancelled by rider or driver
+}
+
+enum DriverStatus {
+  OFFLINE           // Not accepting rides
+  ONLINE            // Available for rides
+  BUSY              // Currently on a trip
+  PENDING_APPROVAL  // Documents under review
+}
+
+enum RideType {
+  ECONOMY  // Base fare multiplier: 1.0x
+  COMFORT  // Base fare multiplier: 1.3x
+  XL       // Base fare multiplier: 1.6x
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  WALLET
+}
+
+enum DocumentType {
+  DRIVERS_LICENSE
+  VEHICLE_REGISTRATION
+  INSURANCE
+  VEHICLE_PHOTO_FRONT
+  VEHICLE_PHOTO_BACK
+  VEHICLE_PHOTO_INTERIOR
+  PROFILE_PHOTO
+}
+
+enum DocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CancellationReason {
+  RIDER_CANCELLED
+  DRIVER_CANCELLED
+  NO_DRIVER_FOUND
+  TIMEOUT
+  OTHER
+}
+
+// ============================================
+// USER MODELS
+// ============================================
+
+model User {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Contact Info
+  phone     String  @unique
+  email     String? @unique
+  name      String
+  photoUrl  String?
+
+  // Auth
+  role      UserRole @default(RIDER)
+  isActive  Boolean  @default(true)
+  
+  // Verification
+  phoneVerified Boolean @default(false)
+  emailVerified Boolean @default(false)
+
+  // Push Notifications
+  pushToken String?
+
+  // Relations
+  ridesAsRider Ride[]   @relation("RiderRides")
+  ratings      Rating[] @relation("UserRatings")
+  payments     Payment[]
+  paymentMethods UserPaymentMethod[]
+
+  @@map("users")
+}
+
+model Driver {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Contact Info
+  phone     String  @unique
+  email     String? @unique
+  name      String
+  photoUrl  String?
+
+  // Auth
+  isActive Boolean @default(true)
+
+  // Driver Status
+  status         DriverStatus @default(PENDING_APPROVAL)
+  isOnline       Boolean      @default(false)
+  
+  // Location (updated in real-time)
+  currentLat     Float?
+  currentLng     Float?
+  lastLocationAt DateTime?
+
+  // Statistics
+  totalRides      Int   @default(0)
+  totalEarnings   Float @default(0)
+  averageRating   Float @default(0)
+  acceptanceRate  Float @default(100) // Percentage
+  cancellationRate Float @default(0)  // Percentage
+
+  // Verification
+  phoneVerified  Boolean @default(false)
+  emailVerified  Boolean @default(false)
+  documentsVerified Boolean @default(false)
+
+  // Push Notifications
+  pushToken String?
+
+  // Relations
+  vehicle       Vehicle?
+  rides         Ride[]     @relation("DriverRides")
+  documents     DriverDocument[]
+  ratings       Rating[]   @relation("DriverRatings")
+
+  @@map("drivers")
+}
+
+model Vehicle {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  driverId String @unique
+  driver   Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  // Vehicle Info
+  make         String // e.g., Toyota
+  model        String // e.g., Camry
+  year         Int    // e.g., 2020
+  color        String // e.g., Black
+  licensePlate String @unique
+
+  // Capacity
+  seats        Int    @default(4)
+
+  // Ride Type
+  rideType     RideType @default(ECONOMY)
+
+  @@map("vehicles")
+}
+
+// ============================================
+// RIDE MODELS
+// ============================================
+
+model Ride {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Rider
+  riderId String
+  rider   User   @relation("RiderRides", fields: [riderId], references: [id])
+
+  // Driver (nullable until assigned)
+  driverId String?
+  driver   Driver? @relation("DriverRides", fields: [driverId], references: [id])
+
+  // Ride Details
+  rideType RideType
+  status   RideStatus @default(REQUESTED)
+
+  // Pickup
+  pickupAddress   String
+  pickupLat       Float
+  pickupLng       Float
+
+  // Destination
+  destinationAddress String
+  destinationLat     Float
+  destinationLng     Float
+
+  // Time
+  requestedAt  DateTime  @default(now())
+  acceptedAt   DateTime?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  cancelledAt  DateTime?
+
+  // Distance & Duration (estimated, then actual)
+  estimatedDistance Float? // in kilometers
+  estimatedDuration Int?   // in minutes
+  actualDistance    Float? // in kilometers
+  actualDuration    Int?   // in minutes
+
+  // Pricing
+  estimatedPrice Float?
+  finalPrice     Float?
+  baseFare       Float?
+  distanceFare   Float?
+  durationFare   Float?
+  surgeFare      Float?  @default(0)
+  
+  // Cancellation
+  cancellationReason CancellationReason?
+  cancelledBy        String? // userId or driverId
+
+  // Relations
+  locations RideLocation[]
+  payment   Payment?
+  rating    Rating?
+
+  @@index([riderId])
+  @@index([driverId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("rides")
+}
+
+model RideLocation {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  rideId String
+  ride   Ride   @relation(fields: [rideId], references: [id], onDelete: Cascade)
+
+  // Location snapshot
+  lat Float
+  lng Float
+
+  // Metadata
+  timestamp DateTime @default(now())
+  source    String   @default("driver") // "driver" or "rider"
+
+  @@index([rideId])
+  @@index([timestamp])
+  @@map("ride_locations")
+}
+
+// ============================================
+// PAYMENT MODELS
+// ============================================
+
+model UserPaymentMethod {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Stripe Details
+  stripePaymentMethodId String  @unique // Stripe payment method ID
+  stripeCustomerId      String? // Stripe customer ID
+
+  // Card Details (from Stripe)
+  brand       String // visa, mastercard, etc.
+  last4       String // Last 4 digits
+  expiryMonth Int
+  expiryYear  Int
+
+  // Status
+  isDefault Boolean @default(false)
+  isActive  Boolean @default(true)
+
+  @@index([userId])
+  @@index([stripePaymentMethodId])
+  @@map("user_payment_methods")
+}
+
+model Payment {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  rideId String @unique
+  ride   Ride   @relation(fields: [rideId], references: [id])
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  // Payment Details
+  amount        Float
+  currency      String        @default("USD")
+  method        PaymentMethod @default(CARD)
+  status        PaymentStatus @default(PENDING)
+
+  // External Payment Provider (Stripe, etc.)
+  externalId    String? // Payment intent ID or transaction ID
+  receiptUrl    String?
+
+  // Timestamps
+  paidAt        DateTime?
+  refundedAt    DateTime?
+
+  @@index([rideId])
+  @@index([userId])
+  @@map("payments")
+}
+
+// ============================================
+// RATING MODELS
+// ============================================
+
+model Rating {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  rideId String @unique
+  ride   Ride   @relation(fields: [rideId], references: [id])
+
+  // From User to Driver
+  userId   String
+  user     User   @relation("UserRatings", fields: [userId], references: [id])
+
+  driverId String
+  driver   Driver @relation("DriverRatings", fields: [driverId], references: [id])
+
+  // Rating (1-5 stars)
+  rating  Int // 1, 2, 3, 4, or 5
+  comment String?
+
+  @@index([userId])
+  @@index([driverId])
+  @@map("ratings")
+}
+
+// ============================================
+// DRIVER DOCUMENT MODELS
+// ============================================
+
+model DriverDocument {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  driverId String
+  driver   Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  // Document Info
+  type        DocumentType
+  status      DocumentStatus @default(PENDING)
+  fileUrl     String
+  fileName    String
+
+  // Verification
+  verifiedAt  DateTime?
+  verifiedBy  String? // Admin user ID
+  rejectionReason String?
+
+  // Expiry (for licenses, insurance)
+  expiryDate  DateTime?
+
+  @@index([driverId])
+  @@index([status])
+  @@map("driver_documents")
+}
+
+// ============================================
+// PRICING MODELS
+// ============================================
+
+model PricingRule {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Rule Info
+  name        String
+  rideType    RideType
+  isActive    Boolean @default(true)
+
+  // Pricing Components (in USD)
+  baseFare      Float // Base price to start ride
+  perKmRate     Float // Price per kilometer
+  perMinuteRate Float // Price per minute
+  bookingFee    Float // Platform fee
+  minimumFare   Float // Minimum charge
+
+  // Surge Pricing (future feature)
+  surgeMultiplier Float @default(1.0) // 1.0 = no surge, 2.0 = 2x price
+
+  @@map("pricing_rules")
+}
+
+// ============================================
+// NOTIFICATION MODELS
+// ============================================
+
+model Notification {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  // Recipient (can be User or Driver)
+  recipientId   String
+  recipientType String // "user" or "driver"
+
+  // Notification Content
+  title   String
+  body    String
+  data    Json? // Additional metadata
+
+  // Status
+  isRead Boolean @default(false)
+  readAt DateTime?
+
+  // Push Notification
+  pushSent   Boolean @default(false)
+  pushSentAt DateTime?
+
+  @@index([recipientId])
+  @@index([recipientType])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ============================================
+// ADMIN MODELS
+// ============================================
+
+model Admin {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  email    String  @unique
+  password String  // Hashed
+  name     String
+  isActive Boolean @default(true)
+
+  // Permissions (future: role-based access)
+  isSuperAdmin Boolean @default(false)
+
+  @@map("admins")
+}
+
+// ============================================
+// SYSTEM MODELS
+// ============================================
+
+model OtpCode {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  // Contact
+  phone String
+  email String?
+
+  // OTP
+  code      String // 6-digit code
+  expiresAt DateTime // 5 minutes from creation
+
+  // Status
+  isUsed    Boolean @default(false)
+  usedAt    DateTime?
+
+  @@index([phone])
+  @@index([email])
+  @@index([expiresAt])
+  @@map("otp_codes")
+}
